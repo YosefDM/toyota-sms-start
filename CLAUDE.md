@@ -63,6 +63,10 @@ desktop** (i5-4590, **8 GB RAM**, HDD, Intel iGPU). **Full build guide + every w
 - ✅ **SMS replies are system-style**, not first-person/chatty ("Vehicle was unsecured; auto-locked, then
   started: …" not "I locked it and started it"). Em-dashes avoided in replies (they force UCS-2, halving
   the SMS segment).
+- ✅ **Auto-restart after shutoff** (`_auto_restart_after_shutoff`, `AUTO_RESTART_AFTER_SHUTOFF=1`): a
+  remote start runs the engine ~10 min then auto-shuts-off; the owner wants the run extended by one
+  cycle, so a successful start schedules ONE more start `AUTO_RESTART_WAIT_SECONDS` (630s = 10min+30s)
+  later. Retries if the engine is somehow still running; never chains a third start; both channels.
 - ⬜ **NEXT (optional):** activate `ToyotaRigWatcher` for real (registered, starts next logon — starting
   it while unlocked tears down the current manual rig, which is correct); auto-login + BIOS
   restore-on-power-loss for a cold-boot-untended rig.
