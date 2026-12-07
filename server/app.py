@@ -391,7 +391,7 @@ def _blocking_screen_reply(e: tc.ControlError, verb: str) -> str:
     else:
         reason, text = "control_error", str(e)
     _alert_operator(reason, f"Car commands are blocked: {text}. Needs the rig looked at.")
-    return f"Car app problem: {text}, before I can {verb}. The operator has been alerted."
+    return f"Car app problem: {text}. Cannot {verb}. Operator alerted."
 
 
 def _do_status(to: str, token: int | None = None) -> None:
@@ -400,7 +400,7 @@ def _do_status(to: str, token: int | None = None) -> None:
     except (tc.NotLoggedIn, tc.UpdateRequired, tc.RootedDevice) as e:
         reply = _blocking_screen_reply(e, "read status")
     except tc.ControlError as e:
-        reply = f"Couldn't read status: {e}"
+        reply = f"Status read failed: {e}"
     except Exception as e:  # never let the thread die silently
         logger.exception("status failed")
         reply = f"Status failed: {e}"
@@ -429,7 +429,7 @@ def _attempt(command: str) -> tuple[str, str, str]:
     except tc.CommandNotApplicable as e:
         return str(e), "failed", ""  # already a complete sentence for the owner
     except tc.ControlError as e:
-        return f"Couldn't send {pretty}: {e}", "failed", ""
+        return f"Send failed ({pretty}): {e}", "failed", ""
     except Exception as e:
         logger.exception("command failed")
         return f"{pretty} failed: {e}", "failed", ""
@@ -450,10 +450,10 @@ def _attempt(command: str) -> tuple[str, str, str]:
         # The app's event means TOYOTA ACCEPTED the request, not that the car acted — a car-side
         # refusal ("keyfob was detected [70]") only ever arrives on the push that is, by
         # definition, missing here. Don't promise more than acceptance.
-        return (f"{pretty.capitalize()} was accepted by the Toyota app, but the car's own "
-                f"confirmation didn't arrive — I can't confirm the car actually did it."), "partial", ""
-    return (f"Sent '{pretty}' to the car. No confirmation came back within "
-            f"{tc.RESULT_TIMEOUT}s — it may still be completing."), "partial", ""
+        return (f"{pretty.capitalize()} accepted by the Toyota app. Car confirmation did not "
+                f"arrive; action unconfirmed."), "partial", ""
+    return (f"{pretty.capitalize()} sent to car. No confirmation within "
+            f"{tc.RESULT_TIMEOUT}s; may still be completing."), "partial", ""
 
 
 def _command_reply(command: str, token: int | None = None,
@@ -494,22 +494,21 @@ def _command_reply(command: str, token: int | None = None,
 
         lock_reply, lock_outcome, _ = _attempt("lock")
         if lock_outcome != "done":
-            return (f"The car refused the remote start because it isn't secured, so I tried to "
-                    f"lock it first, but the lock didn't confirm either: {lock_reply}"), "failed"
+            return (f"Remote start refused (vehicle not secured). Auto-lock attempted but did not "
+                    f"confirm: {lock_reply}"), "failed"
 
         _touch_ui(token)
         retry_reply, retry_outcome, retry_push = _attempt("start")
 
         if retry_outcome == "done":
-            return f"The car wasn't locked, so I locked it and started it: {retry_reply}", "done"
+            return f"Vehicle was unsecured; auto-locked, then started: {retry_reply}", "done"
         if tc.refused_as_unsecured(retry_push):
             # Locking was the one thing we could fix; "secured" means more than the doors.
             # ASCII only, deliberately: one em-dash in an SMS forces the whole message to UCS-2,
             # which cuts a segment from 160 characters to 70 — and this is the longest reply here.
-            return (f"I locked the car and tried the start again, but it still says the vehicle "
-                    f"isn't secured. Check for an open window, the trunk, or a door that didn't "
-                    f"latch: {retry_reply}"), "failed"
-        return (f"The car wasn't locked, so I locked it and tried the start again: "
+            return (f"Auto-locked and retried start; vehicle still reports not secured. Check for "
+                    f"an open window, the trunk, or an unlatched door: {retry_reply}"), "failed"
+        return (f"Vehicle was unsecured; auto-locked and retried start: "
                 f"{retry_reply}"), retry_outcome
     finally:
         _release_ui(token)
@@ -555,7 +554,7 @@ async def sms(request: Request):
 
     # 3) allowlist the sender
     if ALLOWED_NUMBERS and sender not in ALLOWED_NUMBERS:
-        return _twiml("Sorry, this number isn't authorized.")
+        return _twiml("This number is not authorized.")
 
     # 4) parse the command
     logger.info("inbound SMS from %s: %s", sender[-4:], body.replace("\n", " | ")[:160])
@@ -588,7 +587,7 @@ async def sms(request: Request):
     if command == "status":
         token = _claim_ui()
         if token is None:
-            return _twiml("One moment — still working on your last command.")
+            return _twiml("Busy: previous command still processing.")
         _run_bg(_do_status, sender, token)
         return _empty_twiml()
 
@@ -601,12 +600,12 @@ async def sms(request: Request):
     # per-sender rate limit (instant reply)
     now = time.time()
     if now - _last_cmd_at.get(sender, 0) < RATE_LIMIT_SECONDS:
-        return _twiml("One moment — still processing your last command.")
+        return _twiml("Busy: previous command still processing.")
 
     # one car, one screen: never drive the UI from two workers at once
     token = _claim_ui()
     if token is None:
-        return _twiml("One moment — still working on your last command.")
+        return _twiml("Busy: previous command still processing.")
     _last_cmd_at[sender] = now
 
     # The command is going out now, so retire any pending confirmation — including one left by a
@@ -678,7 +677,7 @@ def _voice_gate(request: Request, raw: bytes, path: str) -> tuple[dict[str, str]
                                  require=VOICE_REQUIRE_SIGNATURE)
     if problem:
         # Say nothing useful: an unverified caller learns only that the line exists.
-        return {}, v.say("Sorry, this line isn't available right now. Goodbye.")
+        return {}, v.say("This line is not available. Goodbye.")
 
     form = _voice_form(raw)
     caller = form.get("From", "")
@@ -700,7 +699,7 @@ def _voice_gate(request: Request, raw: bytes, path: str) -> tuple[dict[str, str]
         return form, v.say("Phone control isn't set up yet. Goodbye.")
     if caller not in ALLOWED_NUMBERS:
         logger.warning("voice: rejecting call from un-allowlisted %s", caller[-4:] or "?")
-        return form, v.say("Sorry, this number isn't authorized. Goodbye.")
+        return form, v.say("This number is not authorized. Goodbye.")
 
     locked = _voice_throttle.locked_for(caller)
     if locked:
@@ -717,7 +716,7 @@ def _voice_prompt() -> str:
         _voice_url("/code"),
         num_digits=n,
         timeout=VOICE_GATHER_TIMEOUT,
-        after=v.say_frag("I didn't get a code. Goodbye."),
+        after=v.say_frag("No code received. Goodbye."),
     )
 
 

@@ -291,20 +291,23 @@ _CAUTION_CHECKBOX_LABEL = "Don't tell me again."
 
 
 def _caution_present(nodes: list[dict]) -> bool:
-    """The remote-start Caution sheet is up: its title/warning text AND a Continue button are shown."""
-    has_continue = _find_text(nodes, "Continue") is not None
-    has_caution = any(
-        ("Caution" in n["text"]) or ("safe, ventilated" in n["text"]) for n in nodes
+    """The remote-start Caution safety sheet is up. Matched by its warning text ALONE — do NOT also
+    require a Continue button: on a short screen the sheet is taller than the viewport, so only Cancel
+    is visible and Continue sits below the fold, absent from the dump until the sheet is scrolled.
+    Requiring Continue here made this return False and the modal silently swallowed START (live bug)."""
+    return any(
+        (n["text"] == "Caution") or ("safe, ventilated" in n["text"]) for n in nodes
     )
-    return has_continue and has_caution
 
 
 def _dismiss_caution_dialog(max_wait: float = 6.0) -> bool:
     """If the remote-start Caution sheet appears, tick 'do not show again' and tap Continue to proceed.
 
     Returns True if a dialog was handled. `max_wait` lets START wait for the sheet to animate in; other
-    commands pass 0 for a single cheap check (they never raise it, but we stay defensive). Matched by
-    text because the sheet has no resource-ids.
+    commands pass 0 for a single cheap check (they never raise it, but we stay defensive). The sheet has
+    no resource-ids (matched by text) and is TALLER than a short screen: Cancel is visible but Continue
+    sits below it, off the bottom. We scroll the sheet up to reveal Continue, then tap it — and never
+    tap Cancel (tapping the bottom button blind hits Cancel and aborts the start).
     """
     deadline = time.time() + max_wait
     nodes = _nodes(_ui_dump())
@@ -314,19 +317,26 @@ def _dismiss_caution_dialog(max_wait: float = 6.0) -> bool:
     if not _caution_present(nodes):
         return False
 
-    # Tick "Do not show this message again" so the sheet stops appearing (best-effort — the command
-    # still goes through via Continue even if this specific tap misses; the code re-handles it anyway).
+    w, h = _screen_size()
+    cx = w // 2
+    # Tick "Do not show this message again" if it's visible (best-effort — Continue proceeds regardless,
+    # and the caller re-handles the sheet on a later command if this didn't stick).
     box = _find_desc(nodes, _CAUTION_CHECKBOX_DESC) or _find_text(nodes, _CAUTION_CHECKBOX_LABEL)
     if box:
         _adb("shell", "input", "tap", str(box[0]), str(box[1]))
         time.sleep(1.0)
 
-    # Tap Continue to actually send the remote-start command.
-    nodes = _nodes(_ui_dump())
-    cont = _find_text(nodes, "Continue")
-    if cont:
-        _adb("shell", "input", "tap", str(cont[0]), str(cont[1]))
-        time.sleep(2.0)
+    # Continue is below Cancel, off the bottom of the sheet. Scroll the sheet up until Continue is in
+    # the dump, then tap it. The sheet is tall, so try several scrolls.
+    for _ in range(5):
+        nodes = _nodes(_ui_dump())
+        cont = _find_text(nodes, "Continue")
+        if cont:
+            _adb("shell", "input", "tap", str(cont[0]), str(cont[1]))
+            time.sleep(2.0)
+            return True
+        _adb("shell", "input", "swipe", str(cx), str(int(h * 0.72)), str(cx), str(int(h * 0.30)), "500")
+        time.sleep(1.0)
     return True
 
 
@@ -496,8 +506,8 @@ def execute(command: str) -> int:
         present = _present_ids(nodes)
         if command == "start" and ENGINE_STOP_ID in present:
             raise CommandNotApplicable(
-                "The engine is already running from a remote start — it shuts off automatically "
-                "about 10 minutes after it started. Reply SHUTOFF to stop it now."
+                "Engine is already running from a remote start; it shuts off automatically "
+                "about 10 minutes after starting. Reply SHUTOFF to stop it now."
             )
         if command == "shutoff" and ENGINE_START_ID in present:
             # The tile only flips once the app refreshes remote status, so a Start tile is NOT proof
@@ -509,8 +519,8 @@ def execute(command: str) -> int:
             target = _find(nodes, rid, label)
             if target is None:
                 raise CommandNotApplicable(
-                    "I can't see a Stop button on the Remote panel, so I haven't shut anything off. "
-                    "If you just started the engine, give it a few seconds and send SHUTOFF again; "
+                    "No Stop button visible on the Remote panel; nothing was shut off. "
+                    "If the engine was just started, wait a few seconds and send SHUTOFF again; "
                     "a remote start also stops on its own about 10 minutes in."
                 )
         raise UINavigationError(
@@ -746,10 +756,61 @@ def _pair_value(nodes: list[dict], label: str, values: tuple[str, ...]) -> str |
     return None
 
 
+def _read_parked_location() -> str | None:
+    """Tap the Find tab and read the 'Last Parked Location' address.
+
+    The address text carries no resource-id, so we read the text node that immediately follows the
+    'Last Parked Location' label (dump order). Best-effort and read-only — never raises; needs device
+    location enabled (set once via `settings put secure location_mode 3`). Handles the one-time GMS
+    'Location Accuracy' prompt by accepting it.
+    """
+    result = None
+    try:
+        find = _find_desc(_nodes(_ui_dump()), "Find")
+        if find:
+            _adb("shell", "input", "tap", str(find[0]), str(find[1]))
+            time.sleep(4)
+            for _ in range(4):
+                xml = _ui_dump()
+                # one-time Google "Location Accuracy" consent can block the Find tab
+                if "Turn on" in xml and "Location Accuracy" in xml:
+                    m = re.search(r'text="Turn on"[^>]*bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"', xml)
+                    if m:
+                        cx = (int(m.group(1)) + int(m.group(3))) // 2
+                        cy = (int(m.group(2)) + int(m.group(4))) // 2
+                        _adb("shell", "input", "tap", str(cx), str(cy))
+                        time.sleep(4)
+                        continue
+                if "Last Parked Location" in xml:
+                    texts = re.findall(r'text="([^"]*)"', xml)
+                    for i, t in enumerate(texts):
+                        if t.strip() == "Last Parked Location" and i + 1 < len(texts):
+                            addr = texts[i + 1].strip()
+                            if addr and addr != "Last Parked Location":
+                                result = addr
+                    if result:
+                        break
+                time.sleep(2)
+    except Exception:
+        pass
+    finally:
+        # CRITICAL: return to the dashboard so the NEXT command finds the Remote tab. Leaving the app
+        # on the Find tab makes ensure_on_advanced_remote fail ("panel not confirmed") on the next
+        # command, because the Remote/Status/Health tabs only exist on the Home/dashboard screen.
+        try:
+            home = _find_desc(_nodes(_ui_dump()), "Home Tab")
+            if home:
+                _adb("shell", "input", "tap", str(home[0]), str(home[1]))
+                time.sleep(2)
+        except Exception:
+            pass
+    return result
+
+
 def read_status() -> dict:
     """Navigate to the Status tab and read the vehicle status (read-only, no actuation).
 
-    Returns a dict with any of: vehicle, range, tires, doors, windows, trunk.
+    Returns a dict with any of: vehicle, range, tires, doors, windows, trunk, location.
     Scrolls the tab because the door/window/trunk tiles sit below the fold.
     """
     activity = _foreground_activity()
@@ -796,13 +857,18 @@ def read_status() -> dict:
         if all(k in out for k in ("range", "tires", "doors", "windows", "trunk")):
             break
         _scroll_up()
+    # Vehicle parked location (Find tab) — best-effort, additive. Leaves the app on the Find tab;
+    # the next command's _ensure_dashboard() navigates back.
+    loc = _read_parked_location()
+    if loc:
+        out["location"] = loc
     return out
 
 
 def format_status(st: dict) -> str:
     """One SMS from a read_status() dict."""
     if not any(k in st for k in ("range", "doors", "windows", "trunk", "tires")):
-        return "Couldn't read the vehicle status — the Status tab didn't load. Try again in a moment."
+        return "Status read failed: the Status tab did not load. Retry shortly."
     lines = [st.get("vehicle", "Vehicle status") + ":"]
     if st.get("range"):
         lines.append(f"Range: {st['range']}")
@@ -814,4 +880,6 @@ def format_status(st: dict) -> str:
         lines.append(f"Windows: {st['windows']}")
     if st.get("trunk"):
         lines.append(f"Trunk: {st['trunk']}")
+    if st.get("location"):
+        lines.append(f"Location: {st['location']}")
     return "\n".join(lines)

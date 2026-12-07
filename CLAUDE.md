@@ -22,7 +22,54 @@ setup is in `README.md`.
 simulated UI tap in the real app.** Network/Frida tooling is **read-only**, for debugging only. This is
 non-negotiable; it is the entire reason for the emulator approach. (See memory `toyota-hard-boundary-ui-only`.)
 
-## Where we are RIGHT NOW (2026-10-25) — ON ONEAPP 3.6.0, VERIFIED LIVE
+## Where we are RIGHT NOW (2026-12-07) — LIVE ON AN 8 GB WINDOWS 10 PC (START VERIFIED)
+
+The GCP trial ended, so the rig was rebuilt on a constrained, **remotely-controlled Windows 10 office
+desktop** (i5-4590, **8 GB RAM**, HDD, Intel iGPU). **Full build guide + every wall and fix is in
+`docs/WINDOWS-RIG.md` — read that first on this host.** Status:
+
+- ✅ Emulator rooted (Magisk 26.4), **OneApp 3.6.1** installed, **logged in, on `OADashboardActivity`**
+  (Yosef's Camry). All 9 `remote_*` command ids present — `server/toyota_control.py` unchanged.
+- ✅ **Bypass re-matched for 3.6.1**: `xs.g.b/c → false` (checker iface `xs.b`, 3.6.0's `vs.b` analog);
+  found via live Frida reflection (3.6.1 kept readable security-package names). `scripts/frida/
+  toyota_bypass.js` updated; compiled to `toyota_bypass.bundle.js` (frida 17 needs the Java bridge
+  bundled — see WINDOWS-RIG).
+- ✅ **Fits in 8 GB** only with: `-gpu swiftshader_indirect` (NEVER `-gpu host` — it froze the PC for
+  10 days), **720×1280 @ 320 dpi**, **3 GB guest**, guest-bloat apps `pm disable-user`'d, and Defender
+  exclusions (SDK/AVD/project/qemu/adb/python — or everything is 10–40× slower).
+- ✅ Server (`uvicorn :8080`) + **Cloudflare tunnel `toyota-rig-win`** live at **`https://rig.smspilot.app`**
+  (toyota.tabulasms.com was abandoned; see WINDOWS-RIG). TextGrid number `+18457128867` smsUrl/voiceUrl
+  repointed there; `PUBLIC_URL` matches.
+- ⚠️ **Testing trap burned hours**: office Kaspersky resets TLS to the owner's domains and public test
+  proxies lied (reset/521/522/523). The tunnel worked all along — **browser-test the URL off the office
+  network** as ground truth (`{"detail":"Not Found"}` = working).
+- ✅ **VERIFIED LIVE END-TO-END (2026-12-07):** real `TOYOTA START` ran the car — reply `[RES1]`
+  *"Vehicle was started and will automatically shut off in 10 minutes."*, engine tile flipped to
+  `remote_engine_stop_button`. STATUS (with location) also verified. The webhook path is proven
+  (`POST /sms 200` from TextGrid `20.83.255.121`).
+- ✅ **Remote-start Caution sheet handled** (`_dismiss_caution_dialog`): START raises a one-time safety
+  bottom-sheet with no resource-ids; on this short screen **Continue sits below Cancel, off the fold**,
+  so the handler matches by warning text, **scrolls the sheet up to reveal Continue, and taps it (never
+  Cancel)**. This was the entire cause of the first "no confirmation in 25s" failures.
+- ✅ **STATUS now includes parked location** (`_read_parked_location`): taps the Find tab, reads the
+  address after "Last Parked Location", then **returns to the dashboard in a `finally`** (leaving the app
+  on Find broke the next command's panel navigation). Needs `settings put secure location_mode 3` (set
+  per boot in `rig-up.ps1`).
+- ✅ **Lock-based lifecycle** (`rig\rig-watcher.ps1`, task **ToyotaRigWatcher** at logon): rig runs ONLY
+  while the Windows session is LOCKED (dad away) and is torn down the instant it unlocks, so his PC stays
+  responsive. **Sleep is OFF** (a sleeping PC can't serve the car); the watcher holds the PC awake only
+  while the rig runs. Lock (not kbd/mouse idle) is the signal so a silent video call doesn't start the
+  emulator. See `docs/WINDOWS-RIG.md` → Lifecycle.
+- ✅ **SMS replies are system-style**, not first-person/chatty ("Vehicle was unsecured; auto-locked, then
+  started: …" not "I locked it and started it"). Em-dashes avoided in replies (they force UCS-2, halving
+  the SMS segment).
+- ⬜ **NEXT (optional):** activate `ToyotaRigWatcher` for real (registered, starts next logon — starting
+  it while unlocked tears down the current manual rig, which is correct); auto-login + BIOS
+  restore-on-power-loss for a cold-boot-untended rig.
+
+---
+
+## Where we are (2026-10-25) — ON ONEAPP 3.6.0, VERIFIED LIVE (GCP, now retired)
 
 **Production is running OneApp 3.6.0 (vc 222), not 3.5.0.** Toyota force-pushed an in-app update wall
 ("App Update Available") sometime before 2026-10-23 that blocked every command (root-detection dialog,

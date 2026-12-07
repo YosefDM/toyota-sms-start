@@ -64,3 +64,6 @@ Thumbs.db
 
 # UI capture library (screenshots/dumps may show vehicle/account data)
 ui-map/
+
+# rig runtime logs (Windows lock-watcher)
+rig/*.log
