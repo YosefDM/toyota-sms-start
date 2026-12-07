@@ -88,6 +88,18 @@ UI_CLAIM_TIMEOUT = int(os.environ.get("UI_CLAIM_TIMEOUT", "180"))
 # runs once. Set to 0 to report the refusal and do nothing instead.
 AUTO_LOCK_RETRY = os.environ.get("AUTO_LOCK_RETRY", "1").strip().lower() not in ("0", "false", "no")
 
+# A remote start runs the engine ~10 min, then the car auto-shuts-off. The owner wants the run
+# extended by ONE more cycle: 30s after that shutoff, start once more. Off with
+# AUTO_RESTART_AFTER_SHUTOFF=0.
+AUTO_RESTART_AFTER_SHUTOFF = os.environ.get(
+    "AUTO_RESTART_AFTER_SHUTOFF", "1").strip().lower() not in ("0", "false", "no")
+# When to attempt the second start: the engine runtime (~10 min) plus the 30s the owner asked for.
+# If the engine hasn't shut off yet by then (runtime varies a little), the start comes back "already
+# running" and we wait AUTO_RESTART_RETRY_DELAY and try again, up to AUTO_RESTART_MAX_TRIES.
+AUTO_RESTART_WAIT_SECONDS = int(os.environ.get("AUTO_RESTART_WAIT_SECONDS", str(10 * 60 + 30)))
+AUTO_RESTART_RETRY_DELAY = int(os.environ.get("AUTO_RESTART_RETRY_DELAY", "30"))
+AUTO_RESTART_MAX_TRIES = int(os.environ.get("AUTO_RESTART_MAX_TRIES", "4"))
+
 # --- Voice (phone-call) path ---------------------------------------------------------------
 # The exact voiceUrl configured on the TextGrid number. The <Gather>/<Redirect> URLs we hand back
 # are built from it, and each is signature-verified against the URL it was requested at, so this
@@ -514,9 +526,46 @@ def _command_reply(command: str, token: int | None = None,
         _release_ui(token)
 
 
+def _auto_restart_after_shutoff(notify_to: str) -> None:
+    """One extra remote start after the ~10-min auto-shutoff (owner's request: extend the run once).
+
+    Waits out the engine runtime plus 30s, then starts ONCE more. If the engine hasn't shut off yet
+    (the start comes back "already running"), waits AUTO_RESTART_RETRY_DELAY and tries again, up to
+    AUTO_RESTART_MAX_TRIES, so runtime variance doesn't skip the restart. Never chains a THIRD start:
+    this calls `_command_reply` directly, and only the workers (which call THIS) schedule a restart.
+
+    Runs in a daemon thread, so if the rig is torn down during the wait (e.g. the PC unlocks and the
+    lock-watcher stops the rig) the restart is simply dropped — acceptable, since a start normally
+    happens while the PC is locked and the rig is up.
+    """
+    time.sleep(AUTO_RESTART_WAIT_SECONDS)
+    for _ in range(max(1, AUTO_RESTART_MAX_TRIES)):
+        token = _claim_ui()
+        if token is None:                       # a real command is on the screen — yield and retry
+            time.sleep(AUTO_RESTART_RETRY_DELAY)
+            continue
+        reply, outcome = _command_reply("start", token)   # releases the UI claim itself
+        if outcome == "failed" and "already running" in reply.lower():
+            time.sleep(AUTO_RESTART_RETRY_DELAY)          # engine not off yet — wait and retry
+            continue
+        deliver(notify_to, f"Auto-restart after shutoff: {reply}")
+        return
+    logger.warning("auto-restart gave up: engine still running after %d tries", AUTO_RESTART_MAX_TRIES)
+    deliver(notify_to, "Auto-restart after shutoff skipped: engine was still running.")
+
+
+def _maybe_schedule_restart(command: str, outcome: str, notify_to: str | None) -> None:
+    """Schedule the one post-shutoff restart after a successful start (shared by both channels)."""
+    if (AUTO_RESTART_AFTER_SHUTOFF and command == "start" and outcome == "done" and notify_to):
+        logger.info("start succeeded — scheduling one auto-restart in %ds", AUTO_RESTART_WAIT_SECONDS)
+        _run_bg(_auto_restart_after_shutoff, notify_to)
+
+
 def _do_command(to: str, command: str, token: int | None = None) -> None:
-    """SMS worker: drive the car, then text the result."""
-    deliver(to, _command_reply(command, token)[0])
+    """SMS worker: drive the car, text the result, then schedule the post-shutoff restart."""
+    reply, outcome = _command_reply(command, token)
+    deliver(to, reply)
+    _maybe_schedule_restart(command, outcome, to)
 
 
 @app.get("/health")
@@ -746,6 +795,9 @@ def _do_voice_command(call_sid: str, command: str, token: int | None = None) -> 
     # written down — without it a tone-only call would be undiagnosable after the fact.
     logger.info("voice: %s for call %s -> %s | %s", command, call_sid[-6:] or "?", outcome, reply)
     _voice_jobs.finish(call_sid, outcome, reply)
+    # A call has no text channel, so the post-shutoff restart (and its result) is reported to the
+    # owner by SMS.
+    _maybe_schedule_restart(command, outcome, next(iter(ALLOWED_NUMBERS), None))
 
 
 @app.get("/voice/tone/{name}.wav")
