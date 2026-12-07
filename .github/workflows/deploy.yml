@@ -9,12 +9,9 @@ name: Deploy to prod rig
 # Until they're all set, the job no-ops with a notice instead of failing.
 
 on:
-  push:
-    branches: [master]
-    paths:
-      - "server/**"
-      - "scripts/deploy/**"
-      - ".github/workflows/deploy.yml"
+  # The GCP rig is retired — the rig moved to a Windows PC (docs/WINDOWS-RIG.md), which is NOT
+  # deployed from CI. The auto-on-push trigger is removed so a master push can't try (and fail) to
+  # deploy to the dead GCP VM. Kept as manual-only for reference / a future GCP target.
   workflow_dispatch:
 
 concurrency:

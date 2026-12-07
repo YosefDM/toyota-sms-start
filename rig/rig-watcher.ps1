@@ -23,7 +23,9 @@ Add-Type @'
 using System; using System.Runtime.InteropServices;
 public static class Power { [DllImport("kernel32.dll")] public static extern uint SetThreadExecutionState(uint esFlags); }
 '@
-$ES_CONTINUOUS = [uint32]0x80000000; $ES_SYSTEM_REQUIRED = [uint32]0x00000001
+# NB: write 0x80000000 as decimal — PowerShell parses the hex literal as a signed Int32
+# (-2147483648), which then fails to cast to [uint32] and breaks every wake-lock call.
+$ES_CONTINUOUS = [uint32]2147483648; $ES_SYSTEM_REQUIRED = [uint32]1
 
 # Locked when the secure lock/logon screen (LogonUI) is up, OR a secure screensaver is running
 # (ScreenSaverIsSecure=1 means that screensaver has locked the session). Covers Win+L AND the

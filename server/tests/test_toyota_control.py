@@ -118,7 +118,7 @@ class StatusParsing(unittest.TestCase):
         self.assertNotIn("Updated", out)  # the freshness line is intentionally never included
 
     def test_format_status_empty(self):
-        self.assertIn("Couldn't read", tc.format_status({}))
+        self.assertIn("Status read failed", tc.format_status({}))
 
 
 DASH_XML = """<?xml version='1.0'?><hierarchy>
