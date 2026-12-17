@@ -28,8 +28,18 @@ Log "boot_completed"
 & $ADB shell su -c 'svc power stayon true'
 & $ADB shell settings put global hide_error_dialogs 1
 & $ADB shell su -c 'settings put secure location_mode 3'   # needed for STATUS location read
+# frida-server: there is NO Magisk boot module installing it, so it must be started by hand every
+# boot AND verified — a single nohup right after boot can lose the race with su/SELinux init and
+# silently never come up (that is what forced a manual start during the 2026-12 recovery). Retry up
+# to 5x until pidof confirms it, so a cold boot (incl. the nightly restart) heals itself untended.
+for ($i=0; $i -lt 5; $i++) {
+    $fp = (& $ADB shell su -c 'pidof frida-server')
+    if ($fp -match '[0-9]') { break }
+    & $ADB shell su -c 'nohup /data/local/tmp/frida-server >/dev/null 2>&1 &'
+    Start-Sleep 3
+}
 $fp = (& $ADB shell su -c 'pidof frida-server')
-if ($fp -notmatch '[0-9]') { & $ADB shell su -c 'nohup /data/local/tmp/frida-server >/dev/null 2>&1 &'; Start-Sleep 3 }
+if ($fp -match '[0-9]') { Log "frida-server up (pid $($fp.Trim()))" } else { Log "WARNING: frida-server NOT running after 5 tries" }
 Log "device setup done"
 
 # 3) unlock keyguard (PIN 0000 via hardware keycodes — secure bouncer rejects `input text`)

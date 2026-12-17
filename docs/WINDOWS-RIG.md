@@ -201,6 +201,18 @@ at logon):
   by an SMS. The watcher is what keeps it awake, and only while the rig is up.
 - `rig-up.ps1` / `rig-down.ps1` / `rig-watcher.ps1` all launch via **`Start-Process`** (detached) so the
   Claude Code memory-reaper doesn't kill them, and use Windows paths (not `$HOME`).
+- **frida-server has no Magisk boot module**, so `rig-up.ps1` starts it by hand every boot AND verifies
+  it with `pidof` (retry up to 5x): a single `nohup` right after boot can lose the race with su/SELinux
+  init and silently never come up. This is what forced a manual frida start during the 2026-12 recovery.
+
+## Nightly restart (`rig\rig-nightly-restart.ps1`, Scheduled Task **ToyotaRigNightlyRestart**, 4AM)
+
+On this 8GB box the emulator **degrades over days** — `uiautomator dump` creeps from ~2s to 20-30s,
+commit climbs into the pagefile, and the memory reaper starts killing background work. That caused the
+2026-12 outage. The nightly task does a clean `rig-down` + `rig-up` at 4AM to shed it, but **only while
+the PC is LOCKED** (if unlocked the rig is already down and there is nothing to restart — never spin the
+emulator up on a PC the owner is using). The lock-watcher doesn't fight it: it only reacts to lock-state
+*transitions*, and rig-up/rig-down are idempotent, so a cycle under a steady lock is safe.
 
 ## SMS reply wording
 
@@ -208,9 +220,20 @@ Replies read as **terse system messages**, not a chatty assistant — "Vehicle w
 then started: …" not "I locked it and started it". No first person. **Avoid em-dashes in replies**: one
 `—` forces the whole SMS to UCS-2, cutting a segment from 160 chars to 70.
 
+## Auto-restart after shutoff ([40] handling)
+
+A successful START schedules ONE pre-warm restart ~10.5 min later (extends the run one cycle). If by
+then the owner has **gotten in and driven off** (or remote climate is already on), Toyota refuses with
+`[40]` ("...while the vehicle is in motion or remote climate is on..."). The pre-warm is then moot and
+unrequested, so the auto-restart path (`_auto_restart_after_shutoff` in `app.py`, via
+`tc.refused_as_in_motion`) **drops it silently** instead of texting a refusal. A human-sent START still
+reports `[40]` normally. (Before this, driving off after each start spammed repeated `[40]` texts.)
+
 ## Still TODO for full production
 
-- **Activate the watcher**: `ToyotaRigWatcher` is registered but starts at the next logon (starting it
-  now, while unlocked, tears down the current manually-started rig — which is the correct behaviour).
 - Auto-login + BIOS "restore on power loss" (manual, at the machine) so the rig survives a cold boot /
   power cut fully untended.
+- **App permission nags** ("Background Location") can block navigation after a *fresh* app launch until
+  "Don't ask me again" is tapped. Permanently dismissed during the 2026-12 recovery, so relaunches
+  (incl. the nightly restart) no longer show it — but it is not yet auto-dismissed in navigation code,
+  so a future app update that re-raises it would need a manual clear.

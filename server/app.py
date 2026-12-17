@@ -548,6 +548,12 @@ def _auto_restart_after_shutoff(notify_to: str) -> None:
         if outcome == "failed" and "already running" in reply.lower():
             time.sleep(AUTO_RESTART_RETRY_DELAY)          # engine not off yet — wait and retry
             continue
+        if outcome == "failed" and tc.refused_as_in_motion(reply):
+            # The owner got in and drove off (or climate is already on) during the ~10-min wait. The
+            # pre-warm is moot and they did not ask for it — drop it silently rather than texting a
+            # refusal they would read as the rig malfunctioning. (This is what spammed 4 [40] texts.)
+            logger.info("auto-restart dropped: vehicle in motion / climate on — owner is using the car")
+            return
         deliver(notify_to, f"Auto-restart after shutoff: {reply}")
         return
     logger.warning("auto-restart gave up: engine still running after %d tries", AUTO_RESTART_MAX_TRIES)

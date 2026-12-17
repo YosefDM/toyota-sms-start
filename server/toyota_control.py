@@ -134,10 +134,17 @@ class CommandNotApplicable(ControlError):
 # --------------------------------------------------------------------------- adb plumbing
 
 def _adb(*args: str, timeout: int = 30) -> str:
-    cp = subprocess.run(
-        [ADB, "-s", SERIAL, *args],
-        capture_output=True, text=True, timeout=timeout,
-    )
+    # A timeout must surface as ControlError, NOT the bare subprocess.TimeoutExpired: callers like
+    # _ui_dump only retry on ControlError, and on this memory-starved 8GB box a dump can briefly run
+    # long under load. Before this, a slow dump raised TimeoutExpired straight past the retry loop and
+    # became the user's "Couldn't ..." answer with no second try.
+    try:
+        cp = subprocess.run(
+            [ADB, "-s", SERIAL, *args],
+            capture_output=True, text=True, timeout=timeout,
+        )
+    except subprocess.TimeoutExpired:
+        raise ControlError(f"adb {' '.join(args)} timed out after {timeout}s")
     if cp.returncode != 0:
         raise ControlError(f"adb {' '.join(args)} failed: {cp.stderr.strip()}")
     return cp.stdout
@@ -189,7 +196,7 @@ def _ui_dump() -> str:
     last: Exception | None = None
     for attempt in range(_DUMP_ATTEMPTS):
         try:
-            _adb("shell", "uiautomator", "dump", "/sdcard/ui.xml", timeout=20)
+            _adb("shell", "uiautomator", "dump", "/sdcard/ui.xml", timeout=30)
             xml = _adb("shell", "cat", "/sdcard/ui.xml", timeout=15)
             if "<node" in xml:
                 return xml
@@ -625,6 +632,25 @@ def refused_as_unsecured(text: str) -> bool:
     car and try again.
     """
     return bool(_NOT_SECURED_RE.search(text or ""))
+
+
+# Toyota's refusal when the car is being driven or remote climate is already on. Observed live:
+#   "That action cannot be completed while the vehicle is in motion or remote climate is on... [40]"
+# For the AUTO-RESTART pre-warm this means the owner is already using the car (or it is already warm),
+# so the extra start is pointless and the refusal SMS is just noise — the auto-restart path drops it
+# silently (see app.py). A human-sent START still reports [40] normally; this only gates the pre-warm.
+_IN_MOTION_RE = re.compile(
+    r"\[40\]"
+    r"|while\s+the\s+vehicle\s+is\s+in\s+motion"
+    r"|vehicle\s+is\s+in\s+motion"
+    r"|in\s+motion",
+    re.IGNORECASE,
+)
+
+
+def refused_as_in_motion(text: str) -> bool:
+    """True when Toyota refused a start because the car is in motion / remote climate is on ([40])."""
+    return bool(_IN_MOTION_RE.search(text or ""))
 
 
 def result_is_success(command: str | None, text: str) -> bool | None:

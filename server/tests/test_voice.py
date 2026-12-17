@@ -254,6 +254,25 @@ class UnsecuredRefusal(unittest.TestCase):
             self.assertFalse(tc.refused_as_unsecured(text), text)
 
 
+class InMotionRefusal(unittest.TestCase):
+    """The [40] signal the auto-restart pre-warm drops silently (owner drove off / climate on)."""
+
+    def test_matches_the_observed_refusal(self):
+        for text in ("2025 Camry Hybrid: That action cannot be completed while the vehicle is in "
+                     "motion or remote climate is on. Turn off remote climate or park the vehicle "
+                     "and try again. [40]",
+                     "vehicle is in motion",
+                     "WHILE THE VEHICLE IS IN MOTION"):
+            self.assertTrue(tc.refused_as_in_motion(text), text)
+
+    def test_does_not_match_unrelated(self):
+        for text in ("Vehicle was started and will automatically shut off in 10 minutes. [RES1]",
+                     "ensure the vehicle is secured. [D1]",
+                     "The vehicle is now locked. [DL1]",
+                     ""):
+            self.assertFalse(tc.refused_as_in_motion(text), text)
+
+
 class ThrottleTests(unittest.TestCase):
     def test_locks_out_after_the_limit_and_recovers(self):
         th = v.Throttle(max_failures=3, window=600, lockout=300)
