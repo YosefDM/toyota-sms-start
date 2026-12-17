@@ -53,7 +53,13 @@ import textgrid_auth as tg
 import toyota_control as tc
 import voice as v
 
-logging.basicConfig(level=logging.INFO)
+# Timestamp every line (UTC) so inbound->confirmation latency is measurable straight from the log —
+# the default basicConfig format omits the time, which is why past command timings were unrecoverable.
+logging.basicConfig(
+    level=logging.INFO,
+    format="%(asctime)s %(levelname)s:%(name)s:%(message)s",
+    datefmt="%Y-%m-%d %H:%M:%S",
+)
 logger = logging.getLogger("toyota_sms")
 
 TEXTGRID_WEBHOOK_SECRET = os.environ.get("TEXTGRID_WEBHOOK_SECRET", "")
